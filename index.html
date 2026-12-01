@@ -179,7 +179,36 @@
     </div>
   </div>
 
+  <!-- Modal แก้ไขรายการ -->
+  <div id="editModal" class="fixed inset-0 bg-black/75 backdrop-blur-sm hidden items-center justify-center p-4 z-50">
+    <div class="bg-slate-800 border border-slate-700 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+      <div>
+        <h3 class="text-lg font-bold text-white">✏️ แก้ไขรายการ</h3>
+        <p id="editMeta" class="text-xs text-slate-400"></p>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">หมวดหมู่</label>
+          <select id="editCategory" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"></select>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">จำนวนเงิน (บาท)</label>
+          <input type="number" id="editAmount" step="0.01" inputmode="decimal" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">หมายเหตุ</label>
+          <input type="text" id="editNote" maxlength="500" placeholder="เช่น Shopee, ค่าเกม..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" onclick="closeEdit()" class="px-4 py-2 rounded-xl text-xs font-medium text-slate-400 hover:bg-slate-700">ยกเลิก</button>
+        <button type="button" onclick="saveEdit()" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-xl text-xs font-semibold text-white">บันทึก</button>
+      </div>
+    </div>
+  </div>
+
   <script>
+    const UNCATEGORIZED = '❓ ยังไม่ระบุ';
     const CATEGORIES = {
       EXPENSE: ['🍔 อาหาร/เครื่องดื่ม', '🚗 เดินทาง/น้ำมัน', '🛒 ของใช้ส่วนตัว', '🏠 ค่าบ้าน/น้ำ/ไฟ', '🎮 บันเทิง/เกม', '📦 อื่นๆ'],
       INCOME: ['💼 เงินเดือน', '⚡ รายได้เสริม', '📈 เงินปันผล/ดอกเบี้ย', '🎁 อื่นๆ']
@@ -494,8 +523,8 @@
         const dateStr = isNaN(dateObj) ? '' : dateObj.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
         
         return `
-          <div class="flex items-center justify-between bg-slate-800/40 border border-slate-700/40 px-3.5 py-2.5 rounded-xl gap-2">
-            <div class="flex-1 min-w-0">
+          <div class="flex items-center justify-between ${t.category === UNCATEGORIZED ? 'bg-amber-500/10 border-amber-500/40' : 'bg-slate-800/40 border-slate-700/40'} border px-3.5 py-2.5 rounded-xl gap-2">
+            <div class="flex-1 min-w-0 cursor-pointer" onclick="openEdit('${escapeHtml(t.id || '')}')" title="แตะเพื่อแก้ไข">
               <p class="text-sm font-medium text-slate-200 truncate">${escapeHtml(t.category)} ${t.note ? `<span class="text-xs text-slate-400 font-normal">• ${escapeHtml(t.note)}</span>` : ''}</p>
               <p class="text-[11px] text-slate-500">${dateStr}</p>
             </div>
@@ -552,6 +581,72 @@
           }
         }
       });
+    }
+
+    // ======== แก้ไขรายการ ========
+    let editingId = null;
+
+    function openEdit(id) {
+      const tx = transactions.find(t => t.id === id);
+      if (!tx) return setStatus('รายการนี้ยังไม่ได้ซิงค์ กด 🔄 ก่อนแก้ไข', true);
+      editingId = id;
+      const options = [...CATEGORIES[tx.type]];
+      if (!options.includes(tx.category)) options.unshift(tx.category); // e.g. ❓ ยังไม่ระบุ
+      document.getElementById('editCategory').innerHTML =
+        options.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+      document.getElementById('editCategory').value = tx.category;
+      document.getElementById('editAmount').value = Number(tx.amount);
+      document.getElementById('editNote').value = tx.note || '';
+      const d = new Date(tx.timestamp);
+      document.getElementById('editMeta').textContent =
+        `${tx.type === 'INCOME' ? 'รายรับ' : 'รายจ่าย'} · ${isNaN(d) ? '' : d.toLocaleString('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` +
+        (tx.source === 'scb' ? ' · จาก SCB' : '');
+      const modal = document.getElementById('editModal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeEdit() {
+      editingId = null;
+      document.getElementById('editModal').classList.add('hidden');
+      document.getElementById('editModal').classList.remove('flex');
+    }
+
+    async function saveEdit() {
+      const tx = transactions.find(t => t.id === editingId);
+      if (!tx) return closeEdit();
+      const category = document.getElementById('editCategory').value;
+      const amount = parseFloat(document.getElementById('editAmount').value);
+      const note = document.getElementById('editNote').value.trim();
+      if (!Number.isFinite(amount) || amount < 0) return alert('กรุณากรอกจำนวนเงินให้ถูกต้อง');
+
+      const changes = { amount, note };
+      if (category !== UNCATEGORIZED) changes.category = category; // picking a real category confirms it
+
+      const backup = { ...tx };
+      Object.assign(tx, changes);
+      localStorage.setItem('tx_cache', JSON.stringify(transactions));
+      renderTransactions();
+      closeEdit();
+
+      showLoading('กำลังบันทึกการแก้ไข...');
+      try {
+        const json = await api(`/api/transactions/${encodeURIComponent(tx.id)}`, { method: 'PATCH', body: JSON.stringify(changes) });
+        if (json.status === 'success') {
+          Object.assign(tx, json.data);
+          setStatus('แก้ไขสำเร็จ ✓');
+        } else {
+          Object.assign(tx, backup);
+          setStatus('แก้ไขผิดพลาด: ' + json.message, true);
+        }
+      } catch (err) {
+        Object.assign(tx, backup);
+        setStatus('แก้ไขไม่สำเร็จ (ตรวจสอบอินเทอร์เน็ต)', true);
+      } finally {
+        localStorage.setItem('tx_cache', JSON.stringify(transactions));
+        renderTransactions();
+        hideLoading();
+      }
     }
 
     function escapeHtml(str) {

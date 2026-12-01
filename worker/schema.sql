@@ -15,6 +15,12 @@ CREATE TABLE IF NOT EXISTS transactions (
   bank_time   TEXT                                                -- time on the bank alert (ISO)
 );
 
+CREATE TABLE IF NOT EXISTS bot_state (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_transactions_timestamp ON transactions (timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_transactions_bank_time ON transactions (bank_time);
 CREATE INDEX IF NOT EXISTS idx_transactions_status    ON transactions (status);
