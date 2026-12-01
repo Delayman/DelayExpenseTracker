@@ -20,11 +20,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Inject GAS_URL from GitHub Secrets
+      - name: Inject API_URL from GitHub Secrets
         env:
-          GAS_URL: ${{ secrets.GAS_URL }}
+          API_URL: ${{ secrets.API_URL }}
         run: |
-          sed -i "s|__GAS_URL_PLACEHOLDER__|${GAS_URL}|g" index.html
+          sed -i "s|__API_URL_PLACEHOLDER__|${API_URL}|g" index.html
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

@@ -1,7 +1,7 @@
 {
   "name": "Expense Tracker",
   "short_name": "Expenses",
-  "description": "Personal Expense Tracker synced with Google Sheets",
+  "description": "Personal Expense Tracker synced with Cloudflare D1",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0f172a",
