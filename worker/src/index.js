@@ -50,10 +50,8 @@ export default {
       }
 
       if (path === '/api/ingest/scb' && request.method === 'POST') {
-        let body;
-        try { body = await request.json(); } catch { throw new HttpError(400, 'Body must be JSON: { "text": "..." }'); }
-        const text = String(body.text || '');
-        if (!text.trim()) throw new HttpError(400, 'text is empty');
+        const { text, received } = await readIngestText(request);
+        if (!text.trim()) throw new HttpError(400, `text is empty (received: ${received})`);
         if (text.length > 50000) throw new HttpError(400, 'text is too long');
         const result = await ingestScb(env, ctx, text);
         return json({ status: 'success', message: result.message, data: result }, 200, cors);
@@ -184,6 +182,33 @@ async function notifyLine(env, tx) {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/**
+ * iPhone Shortcuts can send the OCR text in several shapes; accept all of them:
+ *   JSON { "text": ... } (any key / capitalisation), form fields, or the raw text as the body.
+ * `received` describes what arrived, for troubleshooting.
+ */
+async function readIngestText(request) {
+  const type = request.headers.get('content-type') || '(none)';
+  const raw = await request.text();
+  const pick = obj => {
+    const entries = Object.entries(obj || {});
+    const hit = entries.find(([k]) => k.trim().toLowerCase() === 'text') || entries.find(([, v]) => typeof v === 'string' && v.trim());
+    return { text: hit ? String(hit[1] ?? '') : '', keys: entries.map(([k, v]) => `"${k}"(${typeof v}, ${String(v ?? '').length} chars)`).join(', ') || 'no fields' };
+  };
+
+  if (raw.trim().startsWith('{')) {
+    try {
+      const { text, keys } = pick(JSON.parse(raw));
+      return { text, received: `JSON with ${keys}` };
+    } catch { /* not JSON after all */ }
+  }
+  if (type.includes('form')) {
+    const { text, keys } = pick(Object.fromEntries(new URLSearchParams(raw)));
+    return { text, received: `form with ${keys}` };
+  }
+  return { text: raw, received: `raw body, ${raw.length} chars, content-type ${type}` };
+}
 
 // [start, end) of the Asia/Bangkok calendar day containing `iso`, as UTC ISO strings.
 function bangkokDayRange(iso) {

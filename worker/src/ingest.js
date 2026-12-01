@@ -142,11 +142,47 @@ export async function nextPending(env, afterTime = null) {
   return { tx, remaining: n - 1 };
 }
 
-/** LINE webhook events: category buttons (postback). */
+const NOTE_WINDOW = 15 * 60 * 1000; // after picking a category, a typed message within 15 min becomes its note
+
+async function setNoteTarget(env, txId) {
+  await env.DB
+    .prepare(`INSERT INTO bot_state (key, value, updated_at) VALUES ('note_target', ?1, ?2)
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
+    .bind(txId, new Date().toISOString()).run();
+}
+
+async function takeNoteTarget(env) {
+  const row = await env.DB.prepare(`SELECT value, updated_at FROM bot_state WHERE key = 'note_target'`).first();
+  if (!row) return null;
+  await env.DB.prepare(`DELETE FROM bot_state WHERE key = 'note_target'`).run();
+  return Date.now() - Date.parse(row.updated_at) <= NOTE_WINDOW ? row.value : null;
+}
+
+/** Typed text: becomes the note of the item you just categorised. */
+async function handleText(env, ev) {
+  const text = String(ev.message.text || '').trim().slice(0, 500);
+  const targetId = await takeNoteTarget(env);
+  const tx = targetId ? await env.DB.prepare('SELECT * FROM transactions WHERE id = ?1').bind(targetId).first() : null;
+  const messages = [];
+
+  if (tx && text) {
+    await env.DB.prepare('UPDATE transactions SET note = ?1 WHERE id = ?2').bind(text, tx.id).run();
+    messages.push(textMessage(`📝 ${fmtMoney(tx.amount)} บาท (${tx.category})\nโน้ต: ${text}`));
+  } else {
+    messages.push(textMessage('📝 พิมพ์โน้ตได้หลังจากเลือกหมวด (ภายใน 15 นาที)\nหรือแก้ไขรายการได้ในแอป'));
+  }
+  const next = await nextPending(env);
+  if (next) messages.push(categoryQuestion(next.tx, next.remaining));
+  await replyMessages(env, ev.replyToken, messages);
+}
+
+/** LINE webhook events: category buttons (postback) and typed notes (text). */
 export async function handleLineEvents(env, events) {
   for (const ev of events) {
-    if (ev.type !== 'postback' || !ev.replyToken) continue;
+    if (!ev.replyToken) continue;
     if (ev.source?.userId && env.LINE_USER_ID && ev.source.userId !== env.LINE_USER_ID) continue; // only you
+    if (ev.type === 'message' && ev.message?.type === 'text') { await handleText(env, ev); continue; }
+    if (ev.type !== 'postback') continue;
 
     const p = new URLSearchParams(ev.postback.data);
     const tx = await env.DB.prepare('SELECT * FROM transactions WHERE id = ?1').bind(p.get('id') || '').first();
@@ -159,7 +195,8 @@ export async function handleLineEvents(env, events) {
       if (category) {
         await env.DB.prepare(`UPDATE transactions SET category = ?1, status = 'confirmed' WHERE id = ?2`)
           .bind(category, tx.id).run();
-        messages.push(textMessage(`✅ ${fmtMoney(tx.amount)} บาท → ${category}`));
+        await setNoteTarget(env, tx.id);
+        messages.push(textMessage(`✅ ${fmtMoney(tx.amount)} บาท → ${category}\n📝 พิมพ์ส่งมาเพื่อใส่โน้ตได้เลย`));
       }
     }
 
