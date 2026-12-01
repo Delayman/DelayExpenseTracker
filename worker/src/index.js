@@ -5,10 +5,18 @@
  *   GET    /api/transactions        -> list, newest first
  *   POST   /api/transactions        -> create  { id?, timestamp, type, category, amount, note }
  *   DELETE /api/transactions/:id    -> delete one
+ *   POST   /api/ingest/scb          -> import SCB Connect alerts from OCR text  { text }
+ *   GET    /api/balance-check       -> gaps where bank balances don't add up
+ *
+ * Public (signed by LINE instead of PIN):
+ *   POST   /line/webhook            -> category quick-reply buttons
  *
  * Every response is JSON in the same shape the old Apps Script returned:
  *   { status: 'success', data?: ... }  |  { status: 'error', message: '...' }
  */
+
+import { ingestScb, checkBalanceGaps, handleLineEvents } from './ingest.js';
+import { verifySignature } from './line.js';
 
 const TYPES = new Set(['INCOME', 'EXPENSE']);
 const UUID_RE = /^[0-9a-f-]{8,64}$/i;
@@ -27,8 +35,32 @@ export default {
 
       if (path === '/api/health') return json({ status: 'success' }, 200, cors);
 
+      if (path === '/line/webhook' && request.method === 'POST') {
+        const raw = await request.text();
+        if (!(await verifySignature(env, raw, request.headers.get('x-line-signature')))) {
+          return json({ status: 'error', message: 'Bad signature' }, 401, {});
+        }
+        const { events = [] } = JSON.parse(raw || '{}');
+        ctx.waitUntil(handleLineEvents(env, events).catch(err => console.error('LINE webhook failed', err)));
+        return json({ status: 'success' }, 200, {});
+      }
+
       if (!(await isAuthorized(request, env))) {
         return json({ status: 'error', message: 'Unauthorized' }, 401, cors);
+      }
+
+      if (path === '/api/ingest/scb' && request.method === 'POST') {
+        let body;
+        try { body = await request.json(); } catch { throw new HttpError(400, 'Body must be JSON: { "text": "..." }'); }
+        const text = String(body.text || '');
+        if (!text.trim()) throw new HttpError(400, 'text is empty');
+        if (text.length > 50000) throw new HttpError(400, 'text is too long');
+        const result = await ingestScb(env, ctx, text);
+        return json({ status: 'success', message: result.message, data: result }, 200, cors);
+      }
+
+      if (path === '/api/balance-check' && request.method === 'GET') {
+        return json({ status: 'success', data: await checkBalanceGaps(env) }, 200, cors);
       }
 
       if (path === '/api/transactions') {
@@ -39,6 +71,9 @@ export default {
       const m = path.match(/^\/api\/transactions\/([^/]+)$/);
       if (m && request.method === 'DELETE') {
         return json(await deleteTransaction(decodeURIComponent(m[1]), env), 200, cors);
+      }
+      if (m && request.method === 'PATCH') {
+        return json(await updateTransaction(decodeURIComponent(m[1]), request, env), 200, cors);
       }
 
       return json({ status: 'error', message: 'Not found' }, 404, cors);
@@ -55,7 +90,7 @@ export default {
 
 async function listTransactions(env) {
   const { results } = await env.DB
-    .prepare('SELECT id, timestamp, type, category, amount, note FROM transactions ORDER BY timestamp DESC')
+    .prepare('SELECT id, timestamp, type, category, amount, note, source, status, balance FROM transactions ORDER BY timestamp DESC')
     .all();
   return { status: 'success', data: results };
 }
@@ -69,6 +104,8 @@ async function createTransaction(request, env, ctx) {
   }
 
   const tx = validateTx(body);
+  tx.source = 'manual';
+  tx.status = 'confirmed';
 
   await env.DB
     .prepare('INSERT INTO transactions (id, timestamp, type, category, amount, note) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
@@ -81,6 +118,22 @@ async function createTransaction(request, env, ctx) {
   }
 
   return { status: 'success', data: tx };
+}
+
+// Edit category / note / amount / type. Setting a category also confirms a pending bank import.
+async function updateTransaction(id, request, env) {
+  if (!UUID_RE.test(id)) throw new HttpError(400, 'Invalid id');
+  const existing = await env.DB.prepare('SELECT * FROM transactions WHERE id = ?1').bind(id).first();
+  if (!existing) throw new HttpError(404, 'Transaction not found');
+  let body;
+  try { body = await request.json(); } catch { throw new HttpError(400, 'Body must be JSON'); }
+  const merged = validateTx({ ...existing, ...body, id });
+  const status = body.category ? 'confirmed' : existing.status;
+  await env.DB
+    .prepare('UPDATE transactions SET timestamp = ?1, type = ?2, category = ?3, amount = ?4, note = ?5, status = ?6 WHERE id = ?7')
+    .bind(merged.timestamp, merged.type, merged.category, merged.amount, merged.note, status, id)
+    .run();
+  return { status: 'success', data: { ...merged, status } };
 }
 
 async function deleteTransaction(id, env) {
@@ -186,7 +239,7 @@ function corsHeaders(request, env) {
   const origin = request.headers.get('Origin') || '';
   const allowed = String(env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
   const headers = {
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
