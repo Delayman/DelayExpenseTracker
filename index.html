@@ -26,10 +26,32 @@
 <body class="bg-slate-900 text-slate-100 min-h-screen font-sans selection:bg-indigo-500 selection:text-white pb-10">
 
   <script>
-    const INJECTED_GAS_URL = '__GAS_URL_PLACEHOLDER__';
-    function getGasUrl() {
-      if (!INJECTED_GAS_URL.includes('__GAS_URL') && INJECTED_GAS_URL.startsWith('http')) return INJECTED_GAS_URL;
-      return localStorage.getItem('gas_url');
+    // Base URL of the Cloudflare Worker, injected by GitHub Actions from the API_URL secret.
+    const INJECTED_API_URL = '__API_URL_PLACEHOLDER__';
+    function hasInjectedUrl() {
+      return !INJECTED_API_URL.includes('__API_URL') && INJECTED_API_URL.startsWith('http');
+    }
+    function getApiUrl() {
+      const url = hasInjectedUrl() ? INJECTED_API_URL : localStorage.getItem('api_url');
+      return url ? url.replace(/\/+$/, '') : null;
+    }
+    function getApiKey() {
+      // carry the PIN over from the old Apps Script version
+      return localStorage.getItem('api_key') || localStorage.getItem('gas_key');
+    }
+    async function api(path, options = {}) {
+      const res = await fetch(`${getApiUrl()}${path}`, {
+        ...options,
+        headers: {
+          'Authorization': `Bearer ${getApiKey()}`,
+          ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(options.headers || {})
+        }
+      });
+      let json;
+      try { json = await res.json(); } catch { json = { status: 'error', message: `HTTP ${res.status}` }; }
+      if (res.status === 401) json.message = 'รหัส PIN ไม่ถูกต้อง';
+      return json;
     }
   </script>
 
@@ -142,8 +164,8 @@
       <p class="text-xs text-slate-400 -mt-2">กรุณากรอกรหัส PIN เพื่อเข้าใช้งานระบบ</p>
       <div class="space-y-3">
         <div id="urlInputContainer" class="hidden">
-          <label class="block text-xs text-slate-400 mb-1">GAS URL (Fallback Mode)</label>
-          <input type="url" id="cfgUrl" placeholder="https://script.google.com/..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500">
+          <label class="block text-xs text-slate-400 mb-1">API URL (Fallback Mode)</label>
+          <input type="url" id="cfgUrl" placeholder="https://expense-tracker-api.xxx.workers.dev" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500">
         </div>
         <div>
           <label class="block text-xs text-slate-400 mb-1">รหัส PIN (API Key)</label>
@@ -190,9 +212,7 @@
         renderTransactions();
       }
 
-      const url = getGasUrl();
-      const key = localStorage.getItem('gas_key');
-      if (!url || !key) openSettings();
+      if (!getApiUrl() || !getApiKey()) openSettings();
       else fetchTransactions();
     });
 
@@ -232,14 +252,11 @@
     }
 
     async function fetchTransactions() {
-      const url = getGasUrl();
-      const key = localStorage.getItem('gas_key');
-      if (!url || !key) return openSettings();
-      
+      if (!getApiUrl() || !getApiKey()) return openSettings();
+
       showLoading('กำลังซิงค์ข้อมูลล่าสุด...');
       try {
-        const res = await fetch(`${url}?apiKey=${encodeURIComponent(key)}`, { method: 'GET', redirect: 'follow' });
-        const json = await res.json();
+        const json = await api('/api/transactions');
         if (json.status === 'success') {
           transactions = json.data;
           localStorage.setItem('tx_cache', JSON.stringify(transactions));
@@ -247,7 +264,7 @@
           renderTransactions();
           setStatus('ซิงค์ล่าสุด: ' + new Date().toLocaleTimeString('th-TH'));
         } else {
-          setStatus('รหัส PIN ผิด หรือซิงค์ไม่สำเร็จ', true);
+          setStatus(json.message || 'ซิงค์ไม่สำเร็จ', true);
         }
       } catch (err) {
         setStatus('ออฟไลน์ หรือ URL ไม่ถูกต้อง', true);
@@ -258,14 +275,13 @@
 
     async function handleFormSubmit(e) {
       e.preventDefault();
-      const url = getGasUrl();
-      const key = localStorage.getItem('gas_key');
-      if (!url || !key) return openSettings();
+      if (!getApiUrl() || !getApiKey()) return openSettings();
 
       const amountEl = document.getElementById('amount');
       const noteEl = document.getElementById('note');
-      
+
       const newTx = {
+        id: crypto.randomUUID(),
         timestamp: new Date().toISOString(),
         type: currentType,
         category: document.getElementById('category').value,
@@ -283,52 +299,55 @@
       
       showLoading('กำลังบันทึกข้อมูล...');
       try {
-        const res = await fetch(url, {
-          method: 'POST',
-          redirect: 'follow',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ apiKey: key, ...newTx })
-        });
-        const json = await res.json();
-        if (json.status === 'success') setStatus('บันทึกสำเร็จ ✓');
-        else setStatus('บันทึกผิดพลาด: ' + json.message, true);
+        const json = await api('/api/transactions', { method: 'POST', body: JSON.stringify(newTx) });
+        if (json.status === 'success') {
+          setStatus('บันทึกสำเร็จ ✓');
+        } else {
+          rollbackTx(newTx.id);
+          setStatus('บันทึกผิดพลาด: ' + json.message, true);
+        }
       } catch (err) {
+        rollbackTx(newTx.id);
         setStatus('ส่งข้อมูลไม่สำเร็จ (เช็คอินเทอร์เน็ต)', true);
       } finally {
         hideLoading();
       }
     }
 
-    async function deleteTx(timestampStr) {
+    function rollbackTx(id) {
+      transactions = transactions.filter(t => t.id !== id);
+      localStorage.setItem('tx_cache', JSON.stringify(transactions));
+      updateMonthOptions();
+      renderTransactions();
+    }
+
+    async function deleteTx(id) {
+      if (!id) return setStatus('รายการนี้ยังไม่ได้ซิงค์ กด 🔄 ก่อนลบ', true);
       if (!confirm('ยืนยันการลบรายการนี้?')) return;
-      const url = getGasUrl();
-      const key = localStorage.getItem('gas_key');
-      if (!url || !key) return openSettings();
+      if (!getApiUrl() || !getApiKey()) return openSettings();
 
       const backupTx = [...transactions];
-      transactions = transactions.filter(t => String(t.timestamp) !== String(timestampStr));
+      transactions = transactions.filter(t => t.id !== id);
       localStorage.setItem('tx_cache', JSON.stringify(transactions));
       updateMonthOptions();
       renderTransactions();
       
       showLoading('กำลังลบข้อมูล...');
       try {
-        const res = await fetch(url, {
-          method: 'POST',
-          redirect: 'follow',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ apiKey: key, action: 'DELETE', timestamp: timestampStr })
-        });
-        const json = await res.json();
+        const json = await api(`/api/transactions/${encodeURIComponent(id)}`, { method: 'DELETE' });
         if (json.status === 'success') {
           setStatus('ลบสำเร็จ ✓');
         } else {
           transactions = backupTx;
+          localStorage.setItem('tx_cache', JSON.stringify(transactions));
+          updateMonthOptions();
           renderTransactions();
           setStatus('ลบผิดพลาด: ' + json.message, true);
         }
       } catch (err) {
         transactions = backupTx;
+        localStorage.setItem('tx_cache', JSON.stringify(transactions));
+        updateMonthOptions();
         renderTransactions();
         setStatus('ลบไม่สำเร็จ (ตรวจสอบอินเทอร์เน็ต)', true);
       } finally {
@@ -483,7 +502,7 @@
             <div class="text-sm font-bold whitespace-nowrap ${isInc ? 'text-emerald-400' : 'text-rose-400'} text-right">
               ${isInc ? '+' : '-'}${Number(t.amount).toLocaleString('th-TH')}
             </div>
-            <button onclick="deleteTx('${t.timestamp}')" class="p-2 text-slate-500 hover:text-rose-400 transition rounded-lg hover:bg-slate-700/50" title="ลบรายการ">
+            <button onclick="deleteTx('${escapeHtml(t.id || '')}')" class="p-2 text-slate-500 hover:text-rose-400 transition rounded-lg hover:bg-slate-700/50" title="ลบรายการ">
               <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
                 <path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clip-rule="evenodd" />
               </svg>
@@ -540,15 +559,14 @@
     }
 
     function openSettings() {
-      const hasInjectedUrl = !INJECTED_GAS_URL.includes('__GAS_URL') && INJECTED_GAS_URL.startsWith('http');
       const urlContainer = document.getElementById('urlInputContainer');
-      if (!hasInjectedUrl) {
+      if (!hasInjectedUrl()) {
         urlContainer.classList.remove('hidden');
-        document.getElementById('cfgUrl').value = localStorage.getItem('gas_url') || '';
+        document.getElementById('cfgUrl').value = localStorage.getItem('api_url') || '';
       } else {
         urlContainer.classList.add('hidden');
       }
-      document.getElementById('cfgKey').value = localStorage.getItem('gas_key') || '';
+      document.getElementById('cfgKey').value = getApiKey() || '';
       const modal = document.getElementById('settingsModal');
       modal.classList.remove('hidden');
       modal.classList.add('flex');
@@ -562,13 +580,14 @@
     function saveSettings() {
       const key = document.getElementById('cfgKey').value.trim();
       if (!key) return alert('กรุณากรอกรหัส PIN');
-      const hasInjectedUrl = !INJECTED_GAS_URL.includes('__GAS_URL') && INJECTED_GAS_URL.startsWith('http');
-      if (!hasInjectedUrl) {
+      if (!hasInjectedUrl()) {
         const url = document.getElementById('cfgUrl').value.trim();
-        if (!url) return alert('กรุณากรอก GAS URL');
-        localStorage.setItem('gas_url', url);
+        if (!url) return alert('กรุณากรอก API URL');
+        localStorage.setItem('api_url', url);
       }
-      localStorage.setItem('gas_key', key);
+      localStorage.setItem('api_key', key);
+      localStorage.removeItem('gas_key');
+      localStorage.removeItem('gas_url');
       closeSettings();
       fetchTransactions();
     }

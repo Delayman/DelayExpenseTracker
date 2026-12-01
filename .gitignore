@@ -1,0 +1,8 @@
+# Personal data exports - never commit
+worker/import.sql
+*.csv
+
+# Wrangler local state
+worker/.wrangler/
+worker/.dev.vars
+node_modules/
