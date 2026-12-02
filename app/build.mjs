@@ -39,7 +39,7 @@ function copyStatic() {
   const html = readFileSync(join(here, 'index.html'), 'utf8').replaceAll('__BUILD__', stamp);
   writeFileSync(join(out, 'index.html'), html);
   copyFileSync(join(here, 'manifest.webmanifest'), join(out, 'manifest.webmanifest'));
-  copyFileSync(join(here, 'icon.svg'), join(out, 'icon.svg'));
+  for (const f of ['icon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png']) copyFileSync(join(here, f), join(out, f));
 }
 
 if (watch) {
