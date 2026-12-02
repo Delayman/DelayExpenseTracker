@@ -71,7 +71,7 @@ export const api = {
   list: () => request<Tx[]>('/api/transactions'),
   create: (tx: Omit<Tx, 'source' | 'status' | 'balance' | 'bank_time'>) =>
     request<Tx>('/api/transactions', { method: 'POST', body: JSON.stringify(tx) }),
-  update: (id: string, changes: Partial<Pick<Tx, 'type' | 'category' | 'amount' | 'note' | 'timestamp'>>) =>
+  update: (id: string, changes: Partial<Pick<Tx, 'type' | 'category' | 'amount' | 'note' | 'timestamp' | 'balance'>>) =>
     request<Tx>(`/api/transactions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) }),
   remove: (id: string) => request<void>(`/api/transactions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   balanceCheck: () => request<BalanceGap[]>('/api/balance-check'),

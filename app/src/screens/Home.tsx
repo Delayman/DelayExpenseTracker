@@ -55,12 +55,27 @@ export function Home({ store, month, maxMonth, onMonth, inboxCount, onInbox, onO
         </section>
       )}
 
-      {gapCount > 0 && (
-        <div className="warn-banner" role="note">
-          <Icon name="warn" size={18} />
-          <span>ยอดเงินไม่ต่อกัน {gapCount} จุด — อาจมีรายการ SCB ที่ยังไม่ได้นำเข้า ลองแคปแจ้งเตือนช่วงนั้นอีกครั้ง</span>
-        </div>
-      )}
+      {store.gaps?.slice(-3).map(g => {
+        const target = store.txs.find(t => t.id === (g.fix ? g.fix.id : g.toId));
+        return (
+          <div key={g.toId + g.fromId} className="warn-banner" role="note" style={{ flexDirection: 'column', gap: 8 }}>
+            <span style={{ display: 'flex', gap: 10 }}>
+              <Icon name="warn" size={18} style={{ flexShrink: 0 }} />
+              {g.fix
+                ? <span>ยอดหลังรายการ {shortDateTime(g.fix.at)} อาจอ่านเลขผิด: อ่านได้ <b className="num">฿{money(g.fix.reported, 2)}</b> แต่ควรเป็น <b className="num">฿{money(g.fix.expected, 2)}</b></span>
+                : <span>ยอดเงินไม่ต่อกันระหว่าง {shortDateTime(g.from)} – {shortDateTime(g.to)} (ต่าง <span className="num">{g.missing > 0 ? '+' : '−'}{money(g.missing, 2)}</span>) — อาจขาดรายการ หรืออ่านเลขผิด</span>}
+            </span>
+            <span style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              {target && <button type="button" className="chip" onClick={() => onOpen(target)}>ตรวจสอบ</button>}
+              {g.fix && target && (
+                <button type="button" className="chip on" onClick={() => g.fix && store.update(target.id, { balance: g.fix.expected }).catch(() => {})}>
+                  แก้เป็น ฿{money(g.fix.expected, 2)}
+                </button>
+              )}
+            </span>
+          </div>
+        );
+      })}
 
       {inboxCount > 0 && (
         <button type="button" className="banner" onClick={onInbox}>

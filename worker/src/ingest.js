@@ -92,11 +92,15 @@ async function guessCategory(env, type, amount) {
   return row && row.hits >= MIN_HITS_TO_GUESS ? row.category : null;
 }
 
-/** Each bank alert shows the balance after it; consecutive balances must add up. */
+/**
+ * Each bank alert shows the balance after it; consecutive balances must add up.
+ * A gap means a missing alert OR a misread number. When the reported balance is the
+ * expected one with a single digit changed (OCR read 7 as 1, etc.) we suggest the fix.
+ */
 export async function checkBalanceGaps(env, days = 60) {
   const since = new Date(Math.max(Date.now() - days * 24 * HOUR, Date.parse(env.IMPORT_FROM || '') || 0)).toISOString();
   const { results } = await env.DB
-    .prepare(`SELECT type, amount, balance, bank_time FROM transactions
+    .prepare(`SELECT id, type, amount, balance, bank_time FROM transactions
               WHERE balance IS NOT NULL AND bank_time >= ?1 ORDER BY bank_time, rowid`)
     .bind(since).all();
   const gaps = [];
@@ -105,10 +109,28 @@ export async function checkBalanceGaps(env, days = 60) {
     const expected = round2(prev.balance + (cur.type === 'INCOME' ? cur.amount : -cur.amount));
     const diff = round2(cur.balance - expected);
     if (Math.abs(diff) >= 0.01) {
-      gaps.push({ from: prev.bank_time, to: cur.bank_time, missing: diff });
+      // Which side looks misread? Later balance one digit off from what the earlier implies…
+      let fix = null;
+      if (oneDigitApart(expected, cur.balance)) {
+        fix = { id: cur.id, at: cur.bank_time, reported: cur.balance, expected };
+      } else {
+        // …or earlier balance one digit off from what the later implies.
+        const before = round2(cur.balance - (cur.type === 'INCOME' ? cur.amount : -cur.amount));
+        if (oneDigitApart(before, prev.balance)) fix = { id: prev.id, at: prev.bank_time, reported: prev.balance, expected: before };
+      }
+      gaps.push({ from: prev.bank_time, to: cur.bank_time, fromId: prev.id, toId: cur.id, missing: diff, fix });
     }
   }
   return gaps;
+}
+
+/** True when two amounts print the same except for exactly one digit (e.g. 7,021.39 vs 1,021.39). */
+export function oneDigitApart(a, b) {
+  const x = Number(a).toFixed(2), y = Number(b).toFixed(2);
+  if (x.length !== y.length) return false;
+  let diffs = 0;
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) diffs++;
+  return diffs === 1;
 }
 
 function summaryText(r) {
@@ -120,7 +142,9 @@ function summaryText(r) {
   const pending = r.added.filter(t => t.status === 'pending').length;
   if (pending) msg += `\n🏷️ รอระบุหมวด ${pending} รายการ (ดูใน LINE)`;
   for (const g of r.warnings.slice(-3)) {
-    msg += `\n⚠️ ยอดไม่ตรง ${g.missing > 0 ? '+' : ''}${fmtMoney(g.missing)} บาท ระหว่าง ${fmtTime(g.from)} – ${fmtTime(g.to)} (อาจขาดรายการ)`;
+    msg += g.fix
+      ? `\n⚠️ ยอดหลังรายการ ${fmtTime(g.fix.at)} อาจอ่านเลขผิด: ${fmtMoney(g.fix.reported)} → น่าจะเป็น ${fmtMoney(g.fix.expected)} (แก้ได้ในแอป)`
+      : `\n⚠️ ยอดไม่ตรง ${g.missing > 0 ? '+' : ''}${fmtMoney(g.missing)} บาท ระหว่าง ${fmtTime(g.from)} – ${fmtTime(g.to)} (อาจขาดรายการ หรืออ่านเลขผิด)`;
   }
   return msg;
 }

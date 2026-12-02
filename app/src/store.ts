@@ -21,7 +21,7 @@ export interface Store {
   gaps: BalanceGap[] | null;
   refresh(): Promise<void>;
   add(tx: Omit<Tx, 'id' | 'source' | 'status' | 'balance' | 'bank_time'>): Promise<void>;
-  update(id: string, changes: Partial<Pick<Tx, 'type' | 'category' | 'amount' | 'note' | 'timestamp'>>): Promise<void>;
+  update(id: string, changes: Partial<Pick<Tx, 'type' | 'category' | 'amount' | 'note' | 'timestamp' | 'balance'>>): Promise<void>;
   remove(id: string): Promise<void>;
   saveSettings(patch: Partial<Settings>): Promise<void>;
 }
@@ -100,6 +100,9 @@ export function useStore(onAuthError: () => void, notify: (msg: string, isError?
     try {
       const saved = await api.update(id, changes);
       commit(txsRef.current.map(t => t.id === id ? { ...t, ...saved } : t));
+      if ('balance' in changes || 'amount' in changes) {
+        api.balanceCheck().then(setGaps).catch(() => {});
+      }
     } catch (e) {
       commit(before);
       fail(e, 'แก้ไขไม่สำเร็จ');

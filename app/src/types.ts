@@ -21,7 +21,11 @@ export interface Settings {
 export interface BalanceGap {
   from: string;
   to: string;
-  missing: number;
+  fromId: string;
+  toId: string;
+  missing: number;        // later balance − what the earlier one implies
+  /** Set when one side is a single digit away from fitting (likely OCR misread). */
+  fix: { id: string; at: string; reported: number; expected: number } | null;
 }
 
 declare global {
