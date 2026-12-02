@@ -13,6 +13,7 @@ export function DetailSheet({ store, tx, onClose }: { store: Store; tx: Tx; onCl
   const [note, setNote] = useState(tx.note || '');
   const [amount, setAmount] = useState(String(tx.amount));
   const [when, setWhen] = useState(toLocalInput(tx.timestamp));
+  const [balance, setBalance] = useState(tx.balance == null ? '' : tx.balance.toFixed(2));
   const [armed, setArmed] = useState(false);
   const [saving, setSaving] = useState(false);
   useEscape(onClose);
@@ -25,14 +26,20 @@ export function DetailSheet({ store, tx, onClose }: { store: Store; tx: Tx; onCl
 
   const value = parseFloat(amount.replace(/,/g, ''));
   const validAmount = Number.isFinite(value) && value >= 0;
+  const balValue = parseFloat(balance.replace(/,/g, ''));
+  const validBalance = balance.trim() === '' || Number.isFinite(balValue);
 
   async function save() {
-    if (!validAmount || saving) return;
+    if (!validAmount || !validBalance || saving) return;
     const changes: Parameters<Store['update']>[1] = {};
     if (category !== tx.category && category !== UNCATEGORIZED) changes.category = category;
     if (note.trim() !== (tx.note || '')) changes.note = note.trim();
     if (!fromBank && Math.round(value * 100) / 100 !== tx.amount) changes.amount = Math.round(value * 100) / 100;
     if (!fromBank && when !== toLocalInput(tx.timestamp)) changes.timestamp = fromLocalInput(when);
+    if (fromBank) {
+      const nextBal = balance.trim() === '' ? null : Math.round(balValue * 100) / 100;
+      if (nextBal !== (tx.balance ?? null)) changes.balance = nextBal;
+    }
     if (Object.keys(changes).length === 0) return onClose();
     setSaving(true);
     try {
@@ -106,9 +113,15 @@ export function DetailSheet({ store, tx, onClose }: { store: Store; tx: Tx; onCl
         {fromBank && (
           <div className="group">
             <div className="group-row"><span className="badge" style={{ fontSize: 11 }}>SCB</span><span className="v" style={{ fontWeight: 600, fontSize: 14 }}>นำเข้าจาก SCB Connect</span></div>
-            {tx.balance != null && (
-              <div className="group-row"><span className="k">ยอดหลังรายการ</span><span className="v num" style={{ textAlign: 'right' }}>฿{money(tx.balance, 2)}</span></div>
-            )}
+            <label className="group-row">
+              <span className="k">คงเหลือ</span>
+              <span className="v"><input className="num" type="text" inputMode="decimal" placeholder="ไม่ทราบ" value={balance}
+                onChange={e => setBalance(e.target.value.replace(/[^\d.,-]/g, ''))} style={{ textAlign: 'right' }} /></span>
+              <span className="side"><Icon name="pencil" size={13} stroke={2} /></span>
+            </label>
+            <div className="group-row" style={{ minHeight: 0, paddingTop: 0 }}>
+              <span className="sub" style={{ fontSize: 12 }}>ถ้าคำสั่งลัดอ่านตัวเลขผิด แก้ให้ตรงกับแจ้งเตือน SCB ได้ที่นี่</span>
+            </div>
           </div>
         )}
 
@@ -116,7 +129,7 @@ export function DetailSheet({ store, tx, onClose }: { store: Store; tx: Tx; onCl
           <button type="button" className={'danger' + (armed ? ' armed' : '')} onClick={remove} disabled={saving}>
             {armed ? 'แตะอีกครั้งเพื่อลบ' : 'ลบรายการ'}
           </button>
-          <button type="button" className="primary" onClick={save} disabled={saving || !validAmount}>{saving ? 'กำลังบันทึก…' : 'บันทึก'}</button>
+          <button type="button" className="primary" onClick={save} disabled={saving || !validAmount || !validBalance}>{saving ? 'กำลังบันทึก…' : 'บันทึก'}</button>
         </div>
       </div>
     </div>

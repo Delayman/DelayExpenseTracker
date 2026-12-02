@@ -147,11 +147,20 @@ async function updateTransaction(id, request, env) {
   try { body = await request.json(); } catch { throw new HttpError(400, 'Body must be JSON'); }
   const merged = validateTx({ ...existing, ...body, id });
   const status = body.category ? 'confirmed' : existing.status;
+  // Bank balance after this tx: editable to fix an OCR misread (null clears it).
+  let balance = existing.balance;
+  if ('balance' in body) {
+    if (body.balance === null) balance = null;
+    else {
+      balance = Math.round(Number(body.balance) * 100) / 100;
+      if (!Number.isFinite(balance) || Math.abs(balance) > 1e12) throw new HttpError(400, 'balance must be a number');
+    }
+  }
   await env.DB
-    .prepare('UPDATE transactions SET timestamp = ?1, type = ?2, category = ?3, amount = ?4, note = ?5, status = ?6 WHERE id = ?7')
-    .bind(merged.timestamp, merged.type, merged.category, merged.amount, merged.note, status, id)
+    .prepare('UPDATE transactions SET timestamp = ?1, type = ?2, category = ?3, amount = ?4, note = ?5, status = ?6, balance = ?7 WHERE id = ?8')
+    .bind(merged.timestamp, merged.type, merged.category, merged.amount, merged.note, status, balance, id)
     .run();
-  return { status: 'success', data: { ...existing, ...merged, status } };
+  return { status: 'success', data: { ...existing, ...merged, status, balance } };
 }
 
 async function deleteTransaction(id, env) {
