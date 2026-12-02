@@ -1,0 +1,29 @@
+export type TxType = 'INCOME' | 'EXPENSE';
+
+export interface Tx {
+  id: string;
+  timestamp: string;            // ISO (UTC)
+  type: TxType;
+  category: string;             // stored with emoji prefix, e.g. "🍔 อาหาร/เครื่องดื่ม" (shared with v1 + LINE bot)
+  amount: number;
+  note: string;
+  source?: 'manual' | 'scb';
+  status?: 'confirmed' | 'pending';
+  balance?: number | null;      // balance after this tx, from the SCB alert
+  bank_time?: string | null;
+}
+
+export interface Settings {
+  dailyLimit: number;
+  lineNotify: boolean;
+}
+
+export interface BalanceGap {
+  from: string;
+  to: string;
+  missing: number;
+}
+
+declare global {
+  const __APP_VERSION__: string;
+}
