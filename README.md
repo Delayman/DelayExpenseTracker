@@ -37,6 +37,18 @@ npx wrangler deploy                              # prints https://expense-tracke
 
 The old `GAS_URL` secret can be deleted.
 
+## App 2.0 (React) — `app/` → `v2/`
+
+Live at `<pages-url>/v2/` next to the 1.0 page. Source in `app/src`, built with esbuild:
+```bash
+cd app
+npm install
+npm run build        # writes ../v2 (commit it — GitHub Pages serves it as-is)
+```
+Screens: Home (SCB balance card, month summary, day-grouped list), Inbox (categorise SCB imports),
+Add, Insights (category split, daily chart vs. limit), Detail (edit/delete), Settings
+(LINE on/off, daily limit, CSV export). Settings are stored by the Worker (`/api/settings`).
+
 ## Auto-import from SCB Connect (v1.5)
 
 1. Screenshot SCB Connect alerts in LINE (or long-press → **Capture** to grab several).

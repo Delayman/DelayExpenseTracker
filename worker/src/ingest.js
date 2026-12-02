@@ -1,5 +1,6 @@
 import { parseScbText, round2 } from './scb.js';
 import { CATEGORIES, UNCATEGORIZED } from './categories.js';
+import { getSettings } from './settings.js';
 import { lineEnabled, pushMessages, replyMessages, categoryQuestion, textMessage, fmtMoney, fmtTime } from './line.js';
 
 const HOUR = 60 * 60 * 1000;
@@ -12,9 +13,16 @@ const MIN_HITS_TO_GUESS = 2;    // only auto-categorise amounts you've used at l
  */
 export async function ingestScb(env, ctx, text) {
   const cards = parseScbText(text);
-  const result = { found: cards.length, added: [], duplicates: 0, matched: 0, warnings: [] };
+  const result = { found: cards.length, added: [], duplicates: 0, matched: 0, skippedOld: 0, warnings: [] };
+  const importFrom = env.IMPORT_FROM ? Date.parse(env.IMPORT_FROM) : NaN;
 
   for (const card of cards) {
+    // 0. Before the start date? That period was logged by hand in v1.0 — leave it alone.
+    if (!isNaN(importFrom) && Date.parse(card.bankTime) < importFrom) {
+      result.skippedOld++;
+      continue;
+    }
+
     // 1. Already imported? (same bank time, type, amount; balance equal or unknown)
     const { results: same } = await env.DB
       .prepare('SELECT id, balance FROM transactions WHERE bank_time = ?1 AND type = ?2 AND amount = ?3')
@@ -69,7 +77,7 @@ export async function ingestScb(env, ctx, text) {
   result.warnings = await checkBalanceGaps(env);
   result.message = summaryText(result);
 
-  if (lineEnabled(env) && result.added.length > 0) {
+  if (lineEnabled(env) && result.added.length > 0 && (await getSettings(env)).lineNotify) {
     ctx.waitUntil(notifyImport(env, result).catch(err => console.error('LINE import notify failed', err)));
   }
   return result;
@@ -86,7 +94,7 @@ async function guessCategory(env, type, amount) {
 
 /** Each bank alert shows the balance after it; consecutive balances must add up. */
 export async function checkBalanceGaps(env, days = 60) {
-  const since = new Date(Date.now() - days * 24 * HOUR).toISOString();
+  const since = new Date(Math.max(Date.now() - days * 24 * HOUR, Date.parse(env.IMPORT_FROM || '') || 0)).toISOString();
   const { results } = await env.DB
     .prepare(`SELECT type, amount, balance, bank_time FROM transactions
               WHERE balance IS NOT NULL AND bank_time >= ?1 ORDER BY bank_time, rowid`)
@@ -107,6 +115,7 @@ function summaryText(r) {
   const parts = [`✅ เพิ่ม ${r.added.length}`];
   if (r.duplicates) parts.push(`ซ้ำ ${r.duplicates}`);
   if (r.matched) parts.push(`จับคู่กับที่บันทึกเอง ${r.matched}`);
+  if (r.skippedOld) parts.push(`ข้ามรายการเก่า ${r.skippedOld}`);
   let msg = r.found === 0 ? '⚠️ ไม่พบรายการ SCB ในภาพนี้' : parts.join(' · ');
   const pending = r.added.filter(t => t.status === 'pending').length;
   if (pending) msg += `\n🏷️ รอระบุหมวด ${pending} รายการ (ดูใน LINE)`;

@@ -6,3 +6,4 @@ worker/import.sql
 worker/.wrangler/
 worker/.dev.vars
 node_modules/
+app/node_modules/

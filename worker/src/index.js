@@ -7,6 +7,8 @@
  *   DELETE /api/transactions/:id    -> delete one
  *   POST   /api/ingest/scb          -> import SCB Connect alerts from OCR text  { text }
  *   GET    /api/balance-check       -> gaps where bank balances don't add up
+ *   GET    /api/settings            -> { dailyLimit, lineNotify }
+ *   PUT    /api/settings            -> save any of those keys
  *
  * Public (signed by LINE instead of PIN):
  *   POST   /line/webhook            -> category quick-reply buttons
@@ -17,6 +19,7 @@
 
 import { ingestScb, checkBalanceGaps, handleLineEvents } from './ingest.js';
 import { verifySignature } from './line.js';
+import { getSettings, saveSettings } from './settings.js';
 
 const TYPES = new Set(['INCOME', 'EXPENSE']);
 const UUID_RE = /^[0-9a-f-]{8,64}$/i;
@@ -61,6 +64,19 @@ export default {
         return json({ status: 'success', data: await checkBalanceGaps(env) }, 200, cors);
       }
 
+      if (path === '/api/settings') {
+        if (request.method === 'GET') return json({ status: 'success', data: await getSettings(env) }, 200, cors);
+        if (request.method === 'PUT') {
+          let body;
+          try { body = await request.json(); } catch { throw new HttpError(400, 'Body must be JSON'); }
+          try {
+            return json({ status: 'success', data: await saveSettings(env, body) }, 200, cors);
+          } catch (e) {
+            throw new HttpError(e.status || 500, e.message);
+          }
+        }
+      }
+
       if (path === '/api/transactions') {
         if (request.method === 'GET') return json(await listTransactions(env), 200, cors);
         if (request.method === 'POST') return json(await createTransaction(request, env, ctx), 201, cors);
@@ -88,7 +104,7 @@ export default {
 
 async function listTransactions(env) {
   const { results } = await env.DB
-    .prepare('SELECT id, timestamp, type, category, amount, note, source, status, balance FROM transactions ORDER BY timestamp DESC')
+    .prepare('SELECT id, timestamp, type, category, amount, note, source, status, balance, bank_time FROM transactions ORDER BY timestamp DESC')
     .all();
   return { status: 'success', data: results };
 }
@@ -112,7 +128,11 @@ async function createTransaction(request, env, ctx) {
 
   // Fire-and-forget: the user gets "saved" immediately, LINE push happens in the background.
   if (env.LINE_CHANNEL_ACCESS_TOKEN && env.LINE_USER_ID) {
-    ctx.waitUntil(notifyLine(env, tx).catch(err => console.error('LINE push failed', err)));
+    ctx.waitUntil(
+      getSettings(env)
+        .then(settings => settings.lineNotify ? notifyLine(env, tx, settings.dailyLimit) : null)
+        .catch(err => console.error('LINE push failed', err))
+    );
   }
 
   return { status: 'success', data: tx };
@@ -131,7 +151,7 @@ async function updateTransaction(id, request, env) {
     .prepare('UPDATE transactions SET timestamp = ?1, type = ?2, category = ?3, amount = ?4, note = ?5, status = ?6 WHERE id = ?7')
     .bind(merged.timestamp, merged.type, merged.category, merged.amount, merged.note, status, id)
     .run();
-  return { status: 'success', data: { ...merged, status } };
+  return { status: 'success', data: { ...existing, ...merged, status } };
 }
 
 async function deleteTransaction(id, env) {
@@ -143,11 +163,10 @@ async function deleteTransaction(id, env) {
 
 // ---------------------------------------------------------------- LINE
 
-const DAILY_LIMIT = 1000; // บาท — warn when today's expenses reach this
 
 // Same behaviour as the old Apps Script sendLineMessage():
 // only EXPENSE, shows today's total (Bangkok day) and warns at 1,000 บาท.
-async function notifyLine(env, tx) {
+async function notifyLine(env, tx, dailyLimit = 1000) {
   if (tx.type !== 'EXPENSE') return;
 
   let text =
@@ -163,8 +182,8 @@ async function notifyLine(env, tx) {
       .first();
     const dailyTotal = Number(row?.total) || 0;
     text += `\n📊 ยอดจ่ายวันนี้รวม: ${dailyTotal.toLocaleString('th-TH')} บาท`;
-    if (dailyTotal >= DAILY_LIMIT) {
-      text += `\n🚨 เตือนสติ: วันนี้คุณใช้เงินเกิน ${DAILY_LIMIT.toLocaleString('th-TH')} บาทแล้วนะ! พักก่อนไหม 😅`;
+    if (dailyLimit > 0 && dailyTotal >= dailyLimit) {
+      text += `\n🚨 เตือนสติ: วันนี้คุณใช้เงินเกิน ${dailyLimit.toLocaleString('th-TH')} บาทแล้วนะ! พักก่อนไหม 😅`;
     }
   } catch (err) {
     console.error('Error calculating daily total:', err);
